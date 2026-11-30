@@ -8,6 +8,10 @@ import com.mpazpro3.app.model.Contenido
 import com.mpazpro3.app.model.InformeDocente
 import com.mpazpro3.app.model.SeguimientoAvance
 import com.mpazpro3.app.model.Usuario
+import androidx.room.withTransaction
+import com.mpazpro3.app.model.EstadoAvance
+import com.mpazpro3.app.model.EstadoAprobacion
+import com.mpazpro3.app.domain.ReglasDesafio
 
 /**
  * Copia local de los datos del servidor en Room. Sirve de caché de lectura (la interfaz observa
@@ -34,7 +38,34 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * reemplazarTodo las tablas contienen exactamente lo recibido (ni más ni menos).
      */
     override suspend fun reemplazarTodo(instantanea: Instantanea) {
-        TODO("E3-6a: borrar e insertar todas las tablas dentro de una transacción")
+        db.withTransaction {
+            db.respuestaDao().borrarTodas()
+            db.seguimientoDao().borrarTodos()
+            db.informeDao().borrarTodos()
+            db.asignacionDao().borrarTodas()
+            db.actividadDao().borrarAlternativas()
+            db.actividadDao().borrarActividades()
+            db.recursoDao().borrarTodos()
+            db.contenidoDao().borrarTodos()
+            db.estudianteDao().borrarTodos()
+
+            db.estudianteDao().insertarTodos(instantanea.estudiantes.map { it.aEntidad() })
+            db.contenidoDao().insertarTodos(instantanea.contenidos.map { it.aEntidad() })
+            db.recursoDao().insertarTodos(instantanea.recursos.map { it.aEntidad() })
+            val actividades = instantanea.actividades
+            db.actividadDao().insertarActividades(actividades.map { it.aEntidad() })
+            db.actividadDao().insertarAlternativas(
+                actividades.flatMap { it.alternativasAEntidad() }
+            )
+            db.asignacionDao().insertarTodas(instantanea.asignaciones.map { it.aEntidad() })
+            db.seguimientoDao().insertarTodos(instantanea.seguimientos.map { it.aEntidad() })
+            db.respuestaDao().insertarTodas(
+                instantanea.seguimientos.flatMap { it.respuestasAEntidad() }
+            )
+            db.informeDao().let { dao ->
+                instantanea.informes.forEach { dao.guardar(it.aEntidad()) }
+            }
+        }
     }
 
     /**
@@ -45,7 +76,18 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * Aceptación: aprobar un contenido asignado no borra sus recursos, actividades ni asignaciones.
      */
     override suspend fun guardarContenido(contenido: Contenido) {
-        TODO("E3-6b: actualizar el estado del contenido con UPDATE (no REPLACE)")
+        db.withTransaction {
+            val existente = db.contenidoDao().porId(contenido.id)
+            if (existente == null) {
+                db.contenidoDao().insertarTodos(listOf(contenido.aEntidad()))
+            } else {
+                db.contenidoDao().actualizarEstado(
+                    contenido.id,
+                    contenido.estado.name,
+                    contenido.observacionUtp
+                )
+            }
+        }
     }
 
     /**
@@ -56,7 +98,13 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * Aceptación: reasignar con otro máximo de intentos deja una sola fila por contenido y curso.
      */
     override suspend fun guardarAsignaciones(curso: String, asignaciones: List<Asignacion>) {
-        TODO("E3-6c: reemplazar las asignaciones del curso")
+        db.withTransaction {
+            db.asignacionDao().borrarDelCurso(curso)
+            val validas = asignaciones
+                .distinctBy { it.contenidoId }
+                .filter { db.contenidoDao().porId(it.contenidoId) != null }
+            db.asignacionDao().insertarTodas(validas.map { it.aEntidad() })
+        }
     }
 
     /**
@@ -67,7 +115,28 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * Aceptación: guardar dos veces el mismo seguimiento no duplica respuestas.
      */
     override suspend fun guardarSeguimiento(seguimiento: SeguimientoAvance) {
-        TODO("E3-6d: reemplazar seguimiento y respuestas")
+        db.withTransaction {
+            val estudianteExiste = db.estudianteDao().porId(seguimiento.estudianteId) != null
+            val contenidoExiste = db.contenidoDao().porId(seguimiento.contenidoId) != null
+            if (estudianteExiste && contenidoExiste) {
+                db.seguimientoDao().guardar(seguimiento.aEntidad())
+                db.respuestaDao().borrarDe(seguimiento.estudianteId, seguimiento.contenidoId)
+                val respuestasValidas = seguimiento.respuestas.filter {
+                    db.actividadDao().porId(it.actividadId) != null
+                }.map { respuesta ->
+                    RespuestaEntity(
+                        estudianteId = seguimiento.estudianteId,
+                        actividadId = respuesta.actividadId,
+                        contenidoId = seguimiento.contenidoId,
+                        alternativaElegida = respuesta.alternativaElegida,
+                        esCorrecta = respuesta.esCorrecta,
+                        numeroIntento = respuesta.numeroIntento,
+                        fecha = respuesta.fecha
+                    )
+                }
+                db.respuestaDao().insertarTodas(respuestasValidas)
+            }
+        }
     }
 
     /**
@@ -75,7 +144,11 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * Aceptación: validar un informe cambia su estado en Room sin crear un segundo informe.
      */
     override suspend fun guardarInforme(informe: InformeDocente) {
-        TODO("E3-6e: guardar el informe en Room")
+        db.withTransaction {
+            if (db.estudianteDao().porId(informe.estudianteId) != null) {
+                db.informeDao().guardar(informe.aEntidad())
+            }
+        }
     }
 
     /**
@@ -83,7 +156,7 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * Qué hacer: db.usuarioDao().insertarTodos(listOf(usuario.aEntidad())).
      */
     override suspend fun guardarUsuario(usuario: Usuario) {
-        TODO("E3-8a: guardar el usuario en Room")
+        db.usuarioDao().insertarTodos(listOf(usuario.aEntidad()))
     }
 
     /**
@@ -92,7 +165,7 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * Aceptación: un usuario con clave equivocada devuelve null.
      */
     override suspend fun autenticarLocal(usuarioNormalizado: String, claveHash: String): Usuario? =
-        TODO("E3-8b: buscar el usuario por credenciales en Room")
+        db.usuarioDao().buscarPorCredenciales(usuarioNormalizado, claveHash)?.aDominio()
 
     // ---- Respaldo sin conexión (opcional: se reenvía al servidor cuando vuelve la red) ----
 
@@ -101,12 +174,75 @@ class CacheRoom(private val db: AppDatabase) : CacheLocal {
      * asignado al estudiante (o ya no está APROBADO). Reglas: igual que MpazProRepositorio.confirmarMaterialRevisado.
      */
     override suspend fun marcarMaterialLocal(estudianteId: String, contenidoId: String): Boolean =
-        TODO("E3-8c: (avanzado) marcar el material como revisado en Room")
+        db.withTransaction {
+            val estudiante = db.estudianteDao().porId(estudianteId) ?: return@withTransaction false
+            val contenido = db.contenidoDao().porId(contenidoId) ?: return@withTransaction false
+            if (contenido.estado != EstadoAprobacion.APROBADO.name) return@withTransaction false
+            if (db.asignacionDao().buscar(estudiante.curso, contenidoId) == null) {
+                return@withTransaction false
+            }
+            val actual = db.seguimientoDao().buscar(estudianteId, contenidoId)
+                ?: SeguimientoEntity(
+                    estudianteId = estudianteId,
+                    contenidoId = contenidoId,
+                    materialRevisado = false,
+                    intentosEvaluacionUsados = 0,
+                    estado = EstadoAvance.NO_INICIADO.name
+                )
+            val estado = if (actual.estado == EstadoAvance.NO_INICIADO.name) {
+                EstadoAvance.EN_PROGRESO.name
+            } else {
+                actual.estado
+            }
+            db.seguimientoDao().guardar(actual.copy(materialRevisado = true, estado = estado))
+            true
+        }
 
     /**
      * TODO(E3-8d) (avanzado) Registro provisional de una respuesta a un desafío hecha sin conexión; null si la
      * actividad, la alternativa o la asignación no son válidas. Reglas: igual que MpazProRepositorio.responderDesafio.
      */
     override suspend fun registrarRespuestaLocal(estudianteId: String, actividadId: String, alternativa: Int): RespuestaLocal? =
-        TODO("E3-8d: (avanzado) registrar la respuesta en Room")
+        db.withTransaction {
+            val estudiante = db.estudianteDao().porId(estudianteId) ?: return@withTransaction null
+            val actividad = db.actividadDao().porId(actividadId)?.aDominio()
+                ?: return@withTransaction null
+            val correcta = ReglasDesafio.esRespuestaCorrecta(actividad, alternativa)
+                ?: return@withTransaction null
+            if (actividad.esEvaluacionFinal) return@withTransaction null
+            val contenido = db.contenidoDao().porId(actividad.contenidoId) ?: return@withTransaction null
+            if (contenido.estado != EstadoAprobacion.APROBADO.name) return@withTransaction null
+            if (db.asignacionDao().buscar(estudiante.curso, actividad.contenidoId) == null) {
+                return@withTransaction null
+            }
+
+            val numeroIntento = db.respuestaDao()
+                .ultimoIntento(estudianteId, actividadId) + 1
+            db.respuestaDao().insertar(
+                RespuestaEntity(
+                    estudianteId = estudianteId,
+                    actividadId = actividadId,
+                    contenidoId = actividad.contenidoId,
+                    alternativaElegida = alternativa,
+                    esCorrecta = correcta,
+                    numeroIntento = numeroIntento,
+                    fecha = System.currentTimeMillis()
+                )
+            )
+            val actual = db.seguimientoDao().buscar(estudianteId, actividad.contenidoId)
+                ?: SeguimientoEntity(
+                    estudianteId = estudianteId,
+                    contenidoId = actividad.contenidoId,
+                    materialRevisado = false,
+                    intentosEvaluacionUsados = 0,
+                    estado = EstadoAvance.NO_INICIADO.name
+                )
+            val estado = if (actual.estado == EstadoAvance.NO_INICIADO.name) {
+                EstadoAvance.EN_PROGRESO.name
+            } else {
+                actual.estado
+            }
+            db.seguimientoDao().guardar(actual.copy(estado = estado))
+            RespuestaLocal(correcta, actividad.contenidoId)
+        }
 }

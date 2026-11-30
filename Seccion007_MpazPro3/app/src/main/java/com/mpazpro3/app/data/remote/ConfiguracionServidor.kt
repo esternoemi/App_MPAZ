@@ -29,8 +29,13 @@ class ConfiguracionServidor(
      * Aceptación: guardar("192.168.1.20:3000") -> Valida("http://192.168.1.20:3000/") y url pasa a ser esa;
      * guardar("ftp://x") -> Invalida y url no cambia.
      */
-    fun guardar(entrada: String): UrlServidor.Validacion =
-        TODO("E3-10a: validar y guardar la URL del servidor")
+    fun guardar(entrada: String): UrlServidor.Validacion {
+        val validacion = UrlServidor.validar(entrada)
+        if (validacion is UrlServidor.Validacion.Valida) {
+            almacen.guardar(validacion.url)
+        }
+        return validacion
+    }
 
     /**
      * TODO(E3-10b) Vuelve a la dirección de API_BASE_URL.
@@ -38,6 +43,8 @@ class ConfiguracionServidor(
      * Qué hacer: borrar lo guardado (almacen.guardar(null)) y devolver [porDefecto].
      * Aceptación: después de restablecer(), url == porDefecto.
      */
-    fun restablecer(): String =
-        TODO("E3-10b: borrar la URL guardada y devolver la dirección por defecto")
+    fun restablecer(): String {
+        almacen.guardar(null)
+        return porDefecto
+    }
 }

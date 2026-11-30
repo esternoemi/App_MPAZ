@@ -43,8 +43,46 @@ object UrlServidor {
      * validar("http://miservidor.dev") -> Invalida(MSG_HTTP_PUBLICO); validar("ftp://x") -> Invalida(MSG_ESQUEMA);
      * validar("   ") -> Invalida(MSG_VACIA).
      */
-    fun validar(entrada: String): Validacion =
-        TODO("E3-1: validar y normalizar la URL del servidor")
+    fun validar(entrada: String): Validacion {
+        val texto = entrada.trim()
+        if (texto.isEmpty()) return Validacion.Invalida(MSG_VACIA)
+
+        var candidata = texto
+        if (!candidata.contains("://")) {
+            val autoridad = candidata.substringBefore('/').substringBefore('?').substringBefore('#')
+            val hostSinPuerto = when {
+                autoridad.startsWith("[") -> autoridad.substringBefore(']')
+                    .removePrefix("[")
+                    .let { "[$it]" }
+                else -> autoridad.substringBefore(':')
+            }
+            val esquema = if (hostPermiteHttp(hostSinPuerto)) "http://" else "https://"
+            candidata = esquema + candidata
+        }
+
+        val uri = try {
+            java.net.URI(candidata)
+        } catch (_: java.net.URISyntaxException) {
+            return Validacion.Invalida(MSG_INVALIDA)
+        }
+
+        val esquema = uri.scheme?.lowercase()
+        if (esquema != "http" && esquema != "https") return Validacion.Invalida(MSG_ESQUEMA)
+        val hostCrudo = uri.host ?: return Validacion.Invalida(MSG_INVALIDA)
+        if (!uri.rawUserInfo.isNullOrEmpty() || !uri.rawQuery.isNullOrEmpty() ||
+            !uri.rawFragment.isNullOrEmpty()
+        ) return Validacion.Invalida(MSG_EXTRAS)
+
+        val puerto = uri.port
+        if (puerto != -1 && puerto !in 1..65535) return Validacion.Invalida(MSG_INVALIDA)
+        if (esquema == "http" && !hostPermiteHttp(hostCrudo)) return Validacion.Invalida(MSG_HTTP_PUBLICO)
+
+        val host = hostCrudo.lowercase()
+        val puertoTexto = if (puerto == -1) "" else ":$puerto"
+        val ruta = uri.path.orEmpty().replace("/+$".toRegex(), "")
+        val rutaFinal = if (ruta.isEmpty()) "/" else "$ruta/"
+        return Validacion.Valida("$esquema://$host$puertoTexto$rutaFinal")
+    }
 
     /** La dirección normalizada, o null si no es válida. */
     fun normalizar(entrada: String): String? = (validar(entrada) as? Validacion.Valida)?.url

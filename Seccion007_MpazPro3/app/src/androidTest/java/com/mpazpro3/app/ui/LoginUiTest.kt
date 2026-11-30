@@ -4,15 +4,17 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mpazpro3.app.navigation.AppNavigation
 import com.mpazpro3.app.ui.theme.MpazPro3Theme
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 
 /**
- * TODO(E3-T6) Prueba de interfaz (Compose UI Test) del ingreso. Se completa en la Parte 4 de la guía y se ejecuta
- * en un emulador o dispositivo: en Android Studio, clic derecho sobre la clase > Run, o
- * `./gradlew connectedDebugAndroidTest`. Para activarla, quita el @Ignore de la clase.
+ * Prueba de interfaz (Compose UI Test) del ingreso. Se ejecuta en un emulador o dispositivo:
+ * Android Studio, clic derecho sobre la clase > Run, o `./gradlew connectedDebugAndroidTest`.
  *
  * Pantalla bajo prueba: LoginScreen dentro de AppNavigation (campos "Usuario o correo" y "Clave", botón "Ingresar").
  *
@@ -25,7 +27,6 @@ import org.junit.runner.RunWith
  * composeRule.onNodeWithText("Ingresar").performClick(); composeRule.waitUntil(5_000) { ... } para esperar al ViewModel;
  * composeRule.onNodeWithText("Mis actividades").assertIsDisplayed(). Si la app está en modo servidor (USAR_API = true o interruptor apagado), el servidor debe estar encendido.
  */
-@Ignore("E3: completar")
 @RunWith(AndroidJUnit4::class)
 class LoginUiTest {
 
@@ -39,18 +40,36 @@ class LoginUiTest {
     @Test
     fun camposVacios_muestranLosErroresPorCampo() {
         abrirApp()
-        // TODO(E3-T6): tocar "Ingresar" y comprobar los dos mensajes
+        composeRule.onNodeWithText("Ingresar").performClick()
+        composeRule.onNodeWithText("Ingresa tu usuario").assertIsDisplayed()
+        composeRule.onNodeWithText("Ingresa tu clave").assertIsDisplayed()
     }
 
     @Test
     fun claveIncorrecta_muestraElErrorGeneral_ySigueEnElLogin() {
         abrirApp()
-        // TODO(E3-T6): escribir utp@mpazpro3.cl y una clave mala; comprobar "Usuario o clave incorrectos"
+        composeRule.onNodeWithText("Usuario o correo").performTextInput("utp@mpazpro3.cl")
+        composeRule.onNodeWithText("Clave").performTextInput("mala")
+        composeRule.onNodeWithText("Ingresar").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodes(androidx.compose.ui.test.hasText("Usuario o clave incorrectos")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Usuario o clave incorrectos").assertIsDisplayed()
+        composeRule.onNodeWithText("Ingresar").assertIsDisplayed()
     }
 
     @Test
     fun ingresoDeEstudiante_llegaAMisActividades() {
         abrirApp()
-        // TODO(E3-T6): escribir est001 / 1234, tocar "Ingresar" y esperar a "Mis actividades"
+        composeRule.onNodeWithText("Usuario o correo").performTextInput("est001")
+        composeRule.onNodeWithText("Clave").performTextInput("1234")
+        composeRule.onNodeWithText("Ingresar").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodes(androidx.compose.ui.test.hasText("Mis actividades")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Mis actividades").assertIsDisplayed()
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("Ingresar"))
+            .fetchSemanticsNodes().isEmpty()
     }
+
 }

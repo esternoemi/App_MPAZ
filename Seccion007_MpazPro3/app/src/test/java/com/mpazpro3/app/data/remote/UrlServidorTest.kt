@@ -2,7 +2,7 @@ package com.mpazpro3.app.data.remote
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Ignore
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** Parte ya hecha: qué hosts pueden usar http (sin cifrar). Esta prueba pasa desde el inicio. */
@@ -26,7 +26,7 @@ class HostPermiteHttpTest {
 }
 
 /**
- * TODO(E3-T4) Pruebas de UrlServidor.validar. Se completan después de E3-1.
+ * Pruebas de UrlServidor.validar.
  *
  * Casos que debe cubrir:
  *  1. "" y "   " -> Invalida(MSG_VACIA).
@@ -38,36 +38,67 @@ class HostPermiteHttpTest {
  *  7. Puerto fuera de rango ("http://10.0.2.2:70000/") -> Invalida(MSG_INVALIDA).
  *  8. normalizarOEmulador(null) y normalizarOEmulador("???") -> URL_EMULADOR.
  */
-@Ignore("E3: completar")
 class UrlServidorTest {
 
     @Test
     fun vacia_esInvalida() {
-        // TODO(E3-T4)
+        assertEquals(UrlServidor.Validacion.Invalida(UrlServidor.MSG_VACIA), UrlServidor.validar(""))
+        assertEquals(UrlServidor.Validacion.Invalida(UrlServidor.MSG_VACIA), UrlServidor.validar("   "))
     }
 
     @Test
     fun sinEsquema_seCompletaSegunElHost() {
-        // TODO(E3-T4)
+        assertEquals(
+            UrlServidor.Validacion.Valida("http://192.168.1.20:3000/"),
+            UrlServidor.validar("192.168.1.20:3000")
+        )
     }
 
     @Test
     fun https_seNormaliza() {
-        // TODO(E3-T4)
+        assertEquals(
+            UrlServidor.Validacion.Valida("https://miservidor.dev/api/"),
+            UrlServidor.validar("https://MiServidor.dev/api")
+        )
     }
 
     @Test
     fun httpPublico_seRechaza_yHttpLocal_seAcepta() {
-        // TODO(E3-T4)
+        assertEquals(
+            UrlServidor.Validacion.Invalida(UrlServidor.MSG_HTTP_PUBLICO),
+            UrlServidor.validar("http://miservidor.dev")
+        )
+        assertEquals(
+            UrlServidor.Validacion.Valida("http://10.0.2.2:3000/"),
+            UrlServidor.validar("http://10.0.2.2:3000")
+        )
     }
 
     @Test
     fun esquemaYExtras_seRechazan() {
-        // TODO(E3-T4)
+        assertEquals(
+            UrlServidor.Validacion.Invalida(UrlServidor.MSG_ESQUEMA),
+            UrlServidor.validar("ftp://x")
+        )
+        for (entrada in listOf(
+            "http://usuario@10.0.2.2/",
+            "http://10.0.2.2/?a=1",
+            "http://10.0.2.2/#x"
+        )) {
+            assertEquals(
+                UrlServidor.Validacion.Invalida(UrlServidor.MSG_EXTRAS),
+                UrlServidor.validar(entrada)
+            )
+        }
     }
 
     @Test
     fun puertoFueraDeRango_yFallback() {
-        // TODO(E3-T4)
+        assertEquals(
+            UrlServidor.Validacion.Invalida(UrlServidor.MSG_INVALIDA),
+            UrlServidor.validar("http://10.0.2.2:70000/")
+        )
+        assertEquals(UrlServidor.URL_EMULADOR, UrlServidor.normalizarOEmulador(null))
+        assertEquals(UrlServidor.URL_EMULADOR, UrlServidor.normalizarOEmulador("???"))
     }
 }

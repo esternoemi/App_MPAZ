@@ -1,6 +1,16 @@
 package com.mpazpro3.app.data.remote
 
+import com.google.gson.Gson
+import com.google.gson.JsonParseException
+import com.google.gson.JsonSyntaxException
 import java.io.IOException
+import java.io.EOFException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import com.google.gson.stream.MalformedJsonException
+import kotlinx.coroutines.CancellationException
+import retrofit2.HttpException
 
 /** El destino no está permitido (por ejemplo, http:// hacia un servidor público). No es un problema de red. */
 class ConexionNoPermitidaException(mensaje: String) : IOException(mensaje)
@@ -35,8 +45,16 @@ object ErroresApi {
      * MSG_SERVIDOR (500..599) y MSG_INESPERADO para cualquier otro código.
      * Aceptación: mensajePorCodigo(404) == MSG_NO_ENCONTRADO y mensajePorCodigo(503) == MSG_SERVIDOR.
      */
-    fun mensajePorCodigo(codigo: Int): String =
-        TODO("E3-3a: devolver el mensaje que corresponde a cada código HTTP")
+    fun mensajePorCodigo(codigo: Int): String = when (codigo) {
+        400 -> MSG_SOLICITUD
+        401 -> MSG_SESION_EXPIRADA
+        403 -> MSG_SIN_PERMISO
+        404 -> MSG_NO_ENCONTRADO
+        409 -> MSG_CONFLICTO
+        422 -> MSG_DATOS_INVALIDOS
+        in 500..599 -> MSG_SERVIDOR
+        else -> MSG_INESPERADO
+    }
 
     /**
      * TODO(E3-3b) Lee el cuerpo de error del servidor, que tiene la forma { "error": "...", "campo": "..." }
@@ -48,8 +66,20 @@ object ErroresApi {
      * Aceptación: errorDeCuerpo(409, """{"error":"Sin intentos"}""") -> Error(409, "Sin intentos", null);
      * errorDeCuerpo(500, "<html>") -> Error(500, MSG_SERVIDOR, null) (sin lanzar excepciones).
      */
-    fun errorDeCuerpo(codigo: Int, cuerpo: String?): ApiResult.Error =
-        TODO("E3-3b: interpretar el cuerpo { error, campo } del servidor")
+    fun errorDeCuerpo(codigo: Int, cuerpo: String?): ApiResult.Error {
+        val dto = if (cuerpo.isNullOrBlank()) null else try {
+            Gson().fromJson(cuerpo, ErrorDto::class.java)
+        } catch (_: JsonParseException) {
+            null
+        } catch (_: MalformedJsonException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+        val mensaje = dto?.error?.trim()?.takeIf { it.isNotEmpty() } ?: mensajePorCodigo(codigo)
+        val campo = dto?.campo?.trim()?.takeIf { it.isNotEmpty() }
+        return ApiResult.Error(codigo, mensaje, campo)
+    }
 
     /**
      * TODO(E3-3c) Convierte cualquier excepción de una llamada en el ApiResult que corresponde.
@@ -66,8 +96,25 @@ object ErroresApi {
      * IOException: SocketTimeoutException hereda de InterruptedIOException, que hereda de IOException; el orden de
      * los casos importa).
      */
-    fun traducir(t: Throwable): ApiResult<Nothing> =
-        TODO("E3-3c: traducir excepciones a ApiResult con mensajes en español")
+    fun traducir(t: Throwable): ApiResult<Nothing> = when (t) {
+        is CancellationException -> throw t
+        is HttpException -> {
+            val cuerpo = try {
+                t.response()?.errorBody()?.string()
+            } catch (_: IOException) {
+                null
+            }
+            errorDeCuerpo(t.code(), cuerpo)
+        }
+        is ConexionNoPermitidaException -> ApiResult.Error(0, t.message.orEmpty())
+        is JsonSyntaxException, is MalformedJsonException, is EOFException ->
+            ApiResult.Error(0, MSG_RESPUESTA_INVALIDA)
+        is InterruptedIOException, is SocketTimeoutException ->
+            ApiResult.SinConexion(MSG_TIEMPO_AGOTADO)
+        is UnknownHostException, is IOException ->
+            ApiResult.SinConexion(MSG_SIN_CONEXION)
+        else -> ApiResult.Error(0, MSG_INESPERADO)
+    }
 }
 
 /**
@@ -79,4 +126,10 @@ object ErroresApi {
  * corrutina no devuelve un resultado.
  */
 suspend fun <T> llamarApi(bloque: suspend () -> T): ApiResult<T> =
-    TODO("E3-3d: envolver la llamada en try/catch y traducir los errores")
+    try {
+        ApiResult.Exito(bloque())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ErroresApi.traducir(e)
+    }

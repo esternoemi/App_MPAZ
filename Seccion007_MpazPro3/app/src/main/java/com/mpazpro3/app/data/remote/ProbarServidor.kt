@@ -15,4 +15,25 @@ import com.mpazpro3.app.model.Resultado
  * MSG_SIN_CONEXION; con una URL que responde 404 dice que no es el servidor de la app.
  */
 suspend fun probarServidor(servicio: ApiService): Resultado =
-    TODO("E3-10c: consultar /health y explicar el resultado")
+    when (val resultado = llamarApi { servicio.salud() }) {
+        is ApiResult.Exito -> {
+            if (!resultado.datos.estado.equals("ok", ignoreCase = true)) {
+                Resultado.error("Hay un servidor en esa dirección, pero no es el de la app.")
+            } else {
+                val version = resultado.datos.version.trim()
+                if (version.isEmpty()) {
+                    Resultado.ok("Conexión exitosa con el servidor.")
+                } else {
+                    Resultado.ok("Conexión exitosa con el servidor (versión $version).")
+                }
+            }
+        }
+        is ApiResult.Error -> {
+            if (resultado.codigo == 404) {
+                Resultado.error("Hay un servidor en esa dirección, pero no es el de la app.")
+            } else {
+                Resultado.error(resultado.mensaje)
+            }
+        }
+        is ApiResult.SinConexion -> Resultado.error(resultado.mensaje)
+    }

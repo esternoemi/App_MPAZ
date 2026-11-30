@@ -16,7 +16,17 @@ import okhttp3.Response
  */
 class TokenInterceptor(private val sesion: SesionApi) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response =
-        TODO("E3-2a: agregar el encabezado Authorization con el token de la sesión")
+        chain.request().let { solicitud ->
+            if (!sesion.activa || solicitud.header("Authorization") != null) {
+                chain.proceed(solicitud)
+            } else {
+                chain.proceed(
+                    solicitud.newBuilder()
+                        .header("Authorization", "Bearer ${sesion.token}")
+                        .build()
+                )
+            }
+        }
 }
 
 /**
@@ -53,7 +63,14 @@ object ApiClient {
         extras: List<Interceptor> = emptyList(),
         conexionSeg: Long = TIEMPO_CONEXION_SEG,
         lecturaSeg: Long = TIEMPO_LECTURA_SEG
-    ): OkHttpClient = TODO("E3-2b: OkHttpClient con timeouts e interceptores")
+    ): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(conexionSeg, TimeUnit.SECONDS)
+        .readTimeout(lecturaSeg, TimeUnit.SECONDS)
+        .writeTimeout(lecturaSeg, TimeUnit.SECONDS)
+        .addInterceptor(ProteccionHttpInterceptor())
+        .addInterceptor(TokenInterceptor(sesion))
+        .apply { extras.forEach { addInterceptor(it) } }
+        .build()
 
     /** baseUrl debe estar normalizada (termina en "/"); ver UrlServidor.normalizar. (Ya está hecho.) */
     fun crearServicio(
@@ -72,7 +89,12 @@ object ApiClient {
      * Aceptación: con MockWebServer, api.salud() hace GET /health y lee el JSON {"estado":"ok",...}.
      */
     fun crearServicio(baseUrl: String, cliente: OkHttpClient): ApiService =
-        TODO("E3-2c: construir Retrofit con Gson y crear el ApiService")
+        retrofit2.Retrofit.Builder()
+            .baseUrl(baseUrl)
+            .client(cliente)
+            .addConverterFactory(retrofit2.converter.gson.GsonConverterFactory.create())
+            .build()
+            .create(ApiService::class.java)
 }
 
 /**

@@ -8,6 +8,17 @@ import com.mpazpro3.app.data.remote.OperacionPendiente
 import com.mpazpro3.app.data.remote.SesionApi
 import com.mpazpro3.app.model.Resultado
 import com.mpazpro3.app.model.Usuario
+import com.mpazpro3.app.data.remote.LoginRequest
+import com.mpazpro3.app.data.remote.ObservacionRequest
+import com.mpazpro3.app.data.remote.AsignarRequest
+import com.mpazpro3.app.data.remote.RespuestaRequest
+import com.mpazpro3.app.data.remote.EvaluacionRequest
+import com.mpazpro3.app.data.remote.ErroresApi
+import com.mpazpro3.app.data.remote.*
+import com.mpazpro3.app.domain.ReglasAcceso
+import com.mpazpro3.app.domain.ReglasContenido
+import com.mpazpro3.app.domain.ReglasPlanificacion
+import com.mpazpro3.app.model.EstadoValidacion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -94,8 +105,38 @@ class RepositorioSincronizado(
      * Aceptación: utp@mpazpro3.cl / utp123 entra y deja token en la sesión; clave incorrecta devuelve Rechazado con el
      * mensaje del servidor y NO deja token; servidor caído sin usuario guardado devuelve Falla.
      */
-    override suspend fun iniciarSesion(usuario: String, clave: String): ResultadoLogin =
-        TODO("E3-9a: login contra /auth/login")
+    override suspend fun iniciarSesion(usuario: String, clave: String): ResultadoLogin {
+        val hash = ReglasAcceso.hashClave(clave)
+        return when (
+            val resultado = fuente.llamar(requiereSesion = false) {
+                it.login(LoginRequest(usuario.trim(), clave))
+            }
+        ) {
+            is ApiResult.Exito -> {
+                val usuarioDominio = try {
+                    resultado.datos.usuario.aDominio(hash)
+                } catch (_: IllegalArgumentException) {
+                    return ResultadoLogin.Falla(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                val token = resultado.datos.token.trim()
+                if (token.isEmpty()) {
+                    ResultadoLogin.Falla(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                } else {
+                    sesion.token = token
+                    reflejar { cache.guardarUsuario(usuarioDominio) }
+                    ResultadoLogin.Exito(usuarioDominio, enLinea = true)
+                }
+            }
+            is ApiResult.Error ->
+                if (resultado.codigo in 400..499) {
+                    ResultadoLogin.Rechazado(resultado.mensaje, resultado.campo)
+                } else {
+                    ResultadoLogin.Falla(resultado.mensaje)
+                }
+            is ApiResult.SinConexion ->
+                ingresoSinConexion(usuario, hash, resultado.mensaje)
+        }
+    }
 
     /**
      * TODO(E3-8e) Ingreso sin conexión: si el usuario ya ingresó antes en este dispositivo (cache.autenticarLocal con
@@ -103,8 +144,16 @@ class RepositorioSincronizado(
      * ResultadoLogin.Exito(local, enLinea = false). Si no, ResultadoLogin.Falla("$motivo Tampoco hay datos guardados en
      * este dispositivo para ese usuario y clave.").
      */
-    private suspend fun ingresoSinConexion(usuario: String, hash: String, motivo: String): ResultadoLogin =
-        TODO("E3-8e: ingreso con los datos guardados en el dispositivo")
+    private suspend fun ingresoSinConexion(usuario: String, hash: String, motivo: String): ResultadoLogin {
+        val normalizado = ReglasAcceso.normalizarUsuario(usuario)
+        val local = cache.autenticarLocal(normalizado, hash)
+        return if (local != null) {
+            sesion.limpiar()
+            ResultadoLogin.Exito(local, enLinea = false)
+        } else {
+            ResultadoLogin.Falla("$motivo Tampoco hay datos guardados en este dispositivo para ese usuario y clave.")
+        }
+    }
 
     /**
      * TODO(E3-9b) Olvida el token y cierra la sesión en el servidor (si se puede).
@@ -114,7 +163,13 @@ class RepositorioSincronizado(
      * Aceptación: después de cerrarSesion, sesion.activa es false aunque el servidor no responda.
      */
     override suspend fun cerrarSesion() {
-        TODO("E3-9b: limpiar la sesión y avisar al servidor")
+        val token = sesion.token
+        sesion.limpiar()
+        _estado.value = EstadoSync.Inactivo
+        descartarAviso()
+        if (!token.isNullOrBlank() && conectividad.hayRed()) {
+            fuente.llamar(requiereSesion = false) { it.logout("Bearer $token") }
+        }
     }
 
     // =====================================================================
@@ -135,8 +190,35 @@ class RepositorioSincronizado(
      * Aceptación: con el servidor encendido, la pantalla del perfil muestra los datos del servidor (lo que aprueba UTP
      * se ve en el docente); con el servidor apagado la copia anterior sigue visible y el estado es SinConexion.
      */
-    override suspend fun sincronizar(usuario: Usuario): EstadoSync =
-        TODO("E3-6f: descargar del servidor y reemplazar la copia local")
+    override suspend fun sincronizar(usuario: Usuario): EstadoSync {
+        _estado.value = EstadoSync.Cargando
+        if (!conectividad.hayRed()) {
+            val estado = EstadoSync.SinConexion(ErroresApi.MSG_SIN_CONEXION)
+            _estado.value = estado
+            return estado
+        }
+        if (!sesion.activa) {
+            val estado = EstadoSync.SinConexion(ErroresApi.MSG_SIN_SESION_REMOTA)
+            _estado.value = estado
+            return estado
+        }
+
+        vaciarPendientes(usuario)
+        val estado = when (val resultado = fuente.descargarInstantanea(usuario.perfil)) {
+            is ApiResult.Exito -> try {
+                cache.reemplazarTodo(resultado.datos.coherente())
+                EstadoSync.Ok
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                EstadoSync.Error("No se pudieron guardar los datos en el dispositivo.")
+            }
+            is ApiResult.Error -> EstadoSync.Error(resultado.mensaje)
+            is ApiResult.SinConexion -> EstadoSync.SinConexion(resultado.mensaje)
+        }
+        _estado.value = estado
+        return estado
+    }
 
     /**
      * TODO(E3-8f) (opcional, avanzado) Envía en orden las acciones guardadas sin conexión; se detiene si no hay red o
@@ -144,7 +226,42 @@ class RepositorioSincronizado(
      */
     @Suppress("unused")
     private suspend fun vaciarPendientes(usuario: Usuario) {
-        TODO("E3-8f: reenviar la cola de pendientes")
+        for (operacion in cola.todas()) {
+            if (!conectividad.hayRed()) break
+            val resultado: ApiResult<*> = when (operacion.tipo) {
+                OperacionPendiente.Tipo.MATERIAL_REVISADO ->
+                    fuente.llamar {
+                        it.materialRevisado(operacion.estudianteId, operacion.contenidoId)
+                    }
+                OperacionPendiente.Tipo.RESPUESTA_DESAFIO ->
+                    if (operacion.actividadId != null && operacion.alternativa != null) {
+                        fuente.llamar {
+                            it.responderDesafio(
+                                operacion.estudianteId,
+                                operacion.actividadId,
+                                RespuestaRequest(operacion.alternativa)
+                            )
+                        }
+                    } else {
+                        ApiResult.Error(400, "Operación pendiente inválida.")
+                    }
+            }
+            when (resultado) {
+                is ApiResult.Exito -> cola.quitar(operacion.id)
+                is ApiResult.Error -> {
+                    if (resultado.codigo in 400..499 &&
+                        resultado.codigo != 401 && resultado.codigo != 408 && resultado.codigo != 429
+                    ) {
+                        cola.quitar(operacion.id)
+                        publicarAviso(resultado.mensaje)
+                    } else {
+                        break
+                    }
+                }
+                is ApiResult.SinConexion -> break
+            }
+        }
+        _pendientes.value = cola.todas().size
     }
 
     // =====================================================================
@@ -161,7 +278,21 @@ class RepositorioSincronizado(
      * Aceptación: aprobar un segundo contenido de la misma asignatura muestra el mensaje 409 del servidor y no cambia Room.
      */
     override suspend fun aprobarContenido(contenidoId: String, observacion: String): Resultado =
-        TODO("E3-7a: aprobar contenido en el servidor y reflejarlo en Room")
+        when (val resultado = fuente.llamar {
+            it.aprobarContenido(contenidoId, ObservacionRequest(observacion))
+        }) {
+            is ApiResult.Exito -> {
+                val contenido = try {
+                    resultado.datos.contenido.aDominio()
+                } catch (_: IllegalArgumentException) {
+                    return Resultado.error(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarContenido(contenido) }
+                Resultado.ok(resultado.datos.mensaje.ifBlank { "Contenido aprobado" })
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> Resultado.error(sinConexionEnAccion(resultado.mensaje))
+        }
 
     /**
      * TODO(E3-7b) UTP rechaza un contenido: POST contenidos/{id}/rechazar.
@@ -169,8 +300,24 @@ class RepositorioSincronizado(
      * Resultado.error(texto) sin llamar al servidor). Luego igual que E3-7a.
      * Aceptación: rechazar sin motivo no hace ninguna petición; rechazar un contenido ya asignado muestra el 409.
      */
-    override suspend fun rechazarContenido(contenidoId: String, observacion: String): Resultado =
-        TODO("E3-7b: rechazar contenido (motivo obligatorio) en el servidor")
+    override suspend fun rechazarContenido(contenidoId: String, observacion: String): Resultado {
+        ReglasContenido.errorObservacionAlRechazar(observacion)?.let { return Resultado.error(it) }
+        return when (val resultado = fuente.llamar {
+            it.rechazarContenido(contenidoId, ObservacionRequest(observacion))
+        }) {
+            is ApiResult.Exito -> {
+                val contenido = try {
+                    resultado.datos.contenido.aDominio()
+                } catch (_: IllegalArgumentException) {
+                    return Resultado.error(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarContenido(contenido) }
+                Resultado.ok(resultado.datos.mensaje.ifBlank { "Contenido rechazado" })
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> Resultado.error(sinConexionEnAccion(resultado.mensaje))
+        }
+    }
 
     // =====================================================================
     // Planificación docente (RF-04, RF-05, RN-02)
@@ -185,8 +332,28 @@ class RepositorioSincronizado(
      * hay un contenido no autorizado: todo o nada); SinConexion: sinConexionEnAccion.
      * Aceptación: asignar un contenido pendiente muestra el mensaje del servidor y no crea ninguna asignación.
      */
-    override suspend fun asignarAlCurso(curso: String, contenidoIds: List<String>, maxIntentos: Int): Resultado =
-        TODO("E3-7c: asignar contenidos al curso en el servidor")
+    override suspend fun asignarAlCurso(curso: String, contenidoIds: List<String>, maxIntentos: Int): Resultado {
+        if (curso.isBlank()) return Resultado.error(ReglasPlanificacion.MENSAJE_SIN_CURSO)
+        if (contenidoIds.isEmpty()) return Resultado.error(ReglasPlanificacion.MENSAJE_SIN_SELECCION)
+        ReglasPlanificacion.errorMaxIntentos(maxIntentos)?.let { return Resultado.error(it) }
+
+        val ids = contenidoIds.distinct()
+        return when (val resultado = fuente.llamar {
+            it.asignar(curso, AsignarRequest(ids, maxIntentos))
+        }) {
+            is ApiResult.Exito -> {
+                val asignaciones = try {
+                    resultado.datos.asignaciones.map { it.aDominio() }
+                } catch (_: IllegalArgumentException) {
+                    return Resultado.error(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarAsignaciones(curso, asignaciones) }
+                Resultado.ok(resultado.datos.mensaje.ifBlank { "Asignación guardada" })
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> Resultado.error(sinConexionEnAccion(resultado.mensaje))
+        }
+    }
 
     // =====================================================================
     // Experiencia del estudiante (RF-08, RF-09, RF-11, RN-03)
@@ -200,7 +367,29 @@ class RepositorioSincronizado(
      * enviará al volver la red).
      */
     override suspend fun confirmarMaterialRevisado(estudianteId: String, contenidoId: String): Resultado =
-        TODO("E3-7d: confirmar material revisado en el servidor")
+        when (val resultado = fuente.llamar {
+            it.materialRevisado(estudianteId, contenidoId)
+        }.transformar { respuesta -> respuesta.seguimiento.aDominio() }) {
+            is ApiResult.Exito -> {
+                reflejar { cache.guardarSeguimiento(resultado.datos) }
+                Resultado.ok("Material revisado")
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> {
+                if (cache.marcarMaterialLocal(estudianteId, contenidoId)) {
+                    encolar(
+                        OperacionPendiente(
+                            tipo = OperacionPendiente.Tipo.MATERIAL_REVISADO,
+                            estudianteId = estudianteId,
+                            contenidoId = contenidoId
+                        )
+                    )
+                    Resultado.ok("Material marcado sin conexión. Se enviará al volver la red.")
+                } else {
+                    Resultado.error(sinConexionEnAccion(resultado.mensaje))
+                }
+            }
+        }
 
     /**
      * TODO(E3-7e) Respuesta a un desafío: POST estudiantes/{id}/actividades/{id}/respuestas con RespuestaRequest(alternativa).
@@ -210,7 +399,41 @@ class RepositorioSincronizado(
      * (Opcional avanzado E3-8d: cache.registrarRespuestaLocal + encolar y RespuestaDesafio(correcta, aviso, guardadaSinConexion = true)).
      */
     override suspend fun responderDesafio(estudianteId: String, actividadId: String, alternativa: Int): RespuestaDesafio =
-        TODO("E3-7e: registrar la respuesta del desafío en el servidor")
+        when (val resultado = fuente.llamar {
+            it.responderDesafio(estudianteId, actividadId, RespuestaRequest(alternativa))
+        }) {
+            is ApiResult.Exito -> {
+                val seguimiento = try {
+                    resultado.datos.seguimiento.aDominio()
+                } catch (_: IllegalArgumentException) {
+                    return RespuestaDesafio(null, ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarSeguimiento(seguimiento) }
+                RespuestaDesafio(resultado.datos.esCorrecta)
+            }
+            is ApiResult.Error -> RespuestaDesafio(null, resultado.mensaje)
+            is ApiResult.SinConexion -> {
+                val local = cache.registrarRespuestaLocal(estudianteId, actividadId, alternativa)
+                if (local != null) {
+                    encolar(
+                        OperacionPendiente(
+                            tipo = OperacionPendiente.Tipo.RESPUESTA_DESAFIO,
+                            estudianteId = estudianteId,
+                            contenidoId = local.contenidoId,
+                            actividadId = actividadId,
+                            alternativa = alternativa
+                        )
+                    )
+                    RespuestaDesafio(
+                        local.esCorrecta,
+                        "Respuesta guardada sin conexión. Se enviará al volver la red.",
+                        guardadaSinConexion = true
+                    )
+                } else {
+                    RespuestaDesafio(null, sinConexionEnAccion(resultado.mensaje))
+                }
+            }
+        }
 
     /**
      * TODO(E3-7f) RN-03: evaluación final: POST estudiantes/{id}/contenidos/{id}/evaluacion con EvaluacionRequest(respuestas).
@@ -221,7 +444,24 @@ class RepositorioSincronizado(
      * Aceptación: con el máximo agotado se muestra el 409 y el contador de intentos de Room no cambia.
      */
     override suspend fun enviarEvaluacion(estudianteId: String, contenidoId: String, respuestas: Map<String, Int>): Resultado =
-        TODO("E3-7f: enviar la evaluación final al servidor (RN-03)")
+        when (val resultado = fuente.llamar {
+            it.enviarEvaluacion(estudianteId, contenidoId, EvaluacionRequest(respuestas))
+        }) {
+            is ApiResult.Exito -> {
+                val seguimiento = try {
+                    resultado.datos.seguimiento.aDominio()
+                } catch (_: IllegalArgumentException) {
+                    return Resultado.error(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarSeguimiento(seguimiento) }
+                Resultado.ok(resultado.datos.mensaje.ifBlank { "Evaluación registrada" })
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> Resultado.error(
+                "${resultado.mensaje} La evaluación final necesita conexión para respetar el máximo de intentos. " +
+                    "No se registró ningún intento."
+            )
+        }
 
     // =====================================================================
     // Resultados (RF-06) e informe (RF-12, RF-13)
@@ -233,18 +473,46 @@ class RepositorioSincronizado(
      * Aceptación: el texto empieza con la fila de encabezados "Curso;Estudiante ID;..." y no está vacío.
      */
     override suspend fun descargarResultadosCsv(curso: String): ApiResult<String> =
-        TODO("E3-7g: pedir el CSV de resultados al servidor")
+        fuente.llamar { it.resultadosCsv(curso).string() }
 
     /**
      * TODO(E3-7h) Genera el informe del estudiante: POST estudiantes/{id}/informe. Exito: reflejar
      * { cache.guardarInforme(informe) } y Resultado.ok(mensaje). Error: su mensaje (409 si el informe ya está validado).
      */
     override suspend fun generarInforme(estudianteId: String): Resultado =
-        TODO("E3-7h: generar el informe en el servidor")
+        when (val resultado = fuente.llamar {
+            it.generarInforme(estudianteId)
+        }) {
+            is ApiResult.Exito -> {
+                val informe = try {
+                    resultado.datos.informe.aDominio()
+                } catch (_: IllegalArgumentException) {
+                    return Resultado.error(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarInforme(informe) }
+                Resultado.ok(resultado.datos.mensaje.ifBlank { "Informe generado" })
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> Resultado.error(sinConexionEnAccion(resultado.mensaje))
+        }
 
     /**
      * TODO(E3-7i) Valida el informe: POST informes/{id}/validar. Exito: reflejar { cache.guardarInforme(informe) } y Resultado.ok(mensaje).
      */
     override suspend fun validarInforme(informeId: String): Resultado =
-        TODO("E3-7i: validar el informe en el servidor")
+        when (val resultado = fuente.llamar {
+            it.validarInforme(informeId)
+        }) {
+            is ApiResult.Exito -> {
+                val informe = try {
+                    resultado.datos.informe.aDominio()
+                } catch (_: IllegalArgumentException) {
+                    return Resultado.error(ErroresApi.MSG_RESPUESTA_INVALIDA)
+                }
+                reflejar { cache.guardarInforme(informe) }
+                Resultado.ok(resultado.datos.mensaje.ifBlank { "Informe validado" })
+            }
+            is ApiResult.Error -> Resultado.error(resultado.mensaje)
+            is ApiResult.SinConexion -> Resultado.error(sinConexionEnAccion(resultado.mensaje))
+        }
 }
